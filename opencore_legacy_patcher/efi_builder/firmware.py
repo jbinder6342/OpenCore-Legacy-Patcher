@@ -154,6 +154,12 @@ class BuildFirmware:
         if not "CPU Generation" in smbios_data.smbios_dictionary[self.model]:
             return
 
+        # for Tahoe to boot reliably
+        if smbios_data.smbios_dictionary[self.model]["CPU Generation"] <= cpu_data.CPUGen.penryn.value:
+            if "-nomt_core" not in self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split():
+                logging.info("- Adding -nomt_core boot-arg")
+                self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " -nomt_core"
+
         # SSE4,1 support (ie. Penryn)
         # Required for macOS Mojave and newer
         if smbios_data.smbios_dictionary[self.model]["CPU Generation"] <= cpu_data.CPUGen.penryn.value:
@@ -193,17 +199,16 @@ class BuildFirmware:
         if smbios_data.smbios_dictionary[self.model]["CPU Generation"] < cpu_data.CPUGen.sandy_bridge.value:
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("NoAVXFSCompressionTypeZlib.kext", self.constants.apfs_zlib_version, self.constants.apfs_zlib_path)
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("NoAVXFSCompressionTypeZlib-AVXpel.kext", self.constants.apfs_zlib_v2_version, self.constants.apfs_zlib_v2_path)
+            support.BuildSupport(self.model, self.constants, self.config).enable_kext("NoAVXFSCompressionTypeZlib-AVXpel-Tahoe.kext", self.constants.apfs_zlib_tahoe_version, self.constants.apfs_zlib_tahoe_path)
 
         # HID patches
         if smbios_data.smbios_dictionary[self.model]["CPU Generation"] <= cpu_data.CPUGen.penryn.value:
             logging.info("- Adding IOHIDFamily patch")
             support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(self.config["Kernel"]["Patch"], "Identifier", "com.apple.iokit.IOHIDFamily")["Enabled"] = True
 
-        # MacPro3,1/Xserve2,1 cannot boot with more than 4 threads in Sequoia
-        # Note cpus=4 only overrides if more than 4 threads are present. So same on dual-core units
-        if self.constants.force_quad_thread is True:
-            logging.info("- Adding CPU Thread Limit Patch")
-            self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " cpus=4"
+        if self.model in ["MacPro3,1", "Xserve2,1"]:
+            logging.info("- Fixing CPU startup ordering")
+            support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(self.config["Kernel"]["Patch"], "Comment", "Fix CPU startup ordering")["Enabled"] = True
 
 
     def _firmware_driver_handling(self) -> None:
@@ -215,6 +220,14 @@ class BuildFirmware:
             return
         if not "CPU Generation" in smbios_data.smbios_dictionary[self.model]:
             return
+
+        # APFS check
+        # The macOS 26 APFS EFI driver's FileVault 2 implementation is broken, and
+        # must be replaced with the macOS 15 APFS EFI driver.
+        logging.info("- Enabling macOS 26 FileVault 2 support")
+        self.config["UEFI"]["APFS"]["EnableJumpstart"] = False
+        shutil.copy(self.constants.sequoia_apfs_driver_path, self.constants.drivers_path)
+        support.BuildSupport(self.model, self.constants, self.config).get_efi_binary_by_path("apfs_aligned.efi", "UEFI", "Drivers")["Enabled"] = True
 
         # Exfat check
         if smbios_data.smbios_dictionary[self.model]["CPU Generation"] < cpu_data.CPUGen.sandy_bridge.value:
@@ -279,7 +292,11 @@ class BuildFirmware:
             (
                 smbios_data.smbios_dictionary[self.model]["CPU Generation"] < cpu_data.CPUGen.sandy_bridge.value and \
                 not self.model.startswith("MacBook")
+            ) or
+            (
+                smbios_data.smbios_dictionary[self.model]["Max OS Supported"] < os_data.os_data.el_capitan.value
             )
+
         ):
             logging.info("- Adding PCI Bus Enumeration Patch")
             support.BuildSupport(self.model, self.constants, self.config).get_item_by_kv(self.config["Kernel"]["Patch"], "Comment", "CaseySJ - Fix PCI bus enumeration (Ventura)")["Enabled"] = True

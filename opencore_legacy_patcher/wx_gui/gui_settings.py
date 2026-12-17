@@ -324,16 +324,6 @@ class SettingsFrame(wx.Frame):
                     "min": 0,
                     "max": 60,
                 },
-                "MacPro3,1/Xserve2,1 Workaround": {
-                    "type": "checkbox",
-                    "value": self.constants.force_quad_thread,
-                    "variable": "force_quad_thread",
-                    "description": [
-                        "Limits to 4 threads max on these units.",
-                        "Required for macOS Sequoia and later.",
-                    ],
-                    "condition": (self.constants.custom_model and self.constants.custom_model in ["MacPro3,1", "Xserve2,1"]) or self.constants.computer.real_model in ["MacPro3,1", "Xserve2,1"]
-                },
                 "Debug": {
                     "type": "title",
                 },
@@ -712,84 +702,6 @@ class SettingsFrame(wx.Frame):
                     "override_function": self._update_global_settings,
                     "condition": not bool(self.constants.computer.real_model not in ["MacBookPro8,2", "MacBookPro8,3"])
                 },
-                "wrap_around 1": {
-                    "type": "wrap_around",
-                },
-                "Non-Metal Configuration": {
-                    "type": "title",
-                },
-                "Log out required to apply changes to SkyLight": {
-                    "type": "sub_title",
-                },
-                "Dark Menu Bar": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Moraea_DarkMenuBar"),
-                    "variable": "Moraea_DarkMenuBar",
-                    "description": [
-                        "If Beta Menu Bar is enabled,",
-                        "menu bar colour will dynamically",
-                        "change as needed.",
-                    ],
-                    "override_function": self._update_system_defaults,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-                },
-                "Beta Blur": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Moraea_BlurBeta"),
-                    "variable": "Moraea_BlurBeta",
-                    "description": [
-                        "Control window blur behaviour.",
-                    ],
-                    "override_function": self._update_system_defaults,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-
-                },
-                "Beach Ball Cursor Workaround": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Moraea.EnableSpinHack"),
-                    "variable": "Moraea.EnableSpinHack",
-                    "description": [
-                        "Control beach ball cursor behaviour.",
-                    ],
-                    "override_function": self._update_system_defaults_root,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-                },
-                "wrap_around 2": {
-                    "type": "wrap_around",
-                },
-                "Beta Menu Bar": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Amy.MenuBar2Beta"),
-                    "variable": "Amy.MenuBar2Beta",
-                    "description": [
-                        "Supports dynamic colour changes.",
-                        "Note: Setting is still experimental.",
-                        "If you experience issues, please",
-                        "disable this setting.",
-                    ],
-                    "override_function": self._update_system_defaults,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-                },
-                "Disable Beta Rim": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Moraea_RimBetaDisabled"),
-                    "variable": "Moraea_RimBetaDisabled",
-                    "description": [
-                        "Control Window Rim rendering.",
-                    ],
-                    "override_function": self._update_system_defaults,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-                },
-                "Disable Color Widgets Enforcement": {
-                    "type": "checkbox",
-                    "value": self._get_system_settings("Moraea_ColorWidgetDisabled"),
-                    "variable": "Moraea_ColorWidgetDisabled",
-                    "description": [
-                        "Control Color Desktop Widgets Enforcement.",
-                    ],
-                    "override_function": self._update_system_defaults,
-                    "condition": gui_support.CheckProperties(self.constants).host_is_non_metal(general_check=True)
-                },
             },
             "App": {
                 "General": {
@@ -1087,7 +999,7 @@ Hardware Information:
                 if self.constants.computer.real_model in smbios_data.smbios_dictionary:
                     if self.constants.detected_os > smbios_data.smbios_dictionary[self.constants.computer.real_model]["Max OS Supported"]:
                         chassis_type = "aluminum"
-                        if self.constants.computer.real_model in ["MacBook5,2", "MacBook6,1", "MacBook7,1"]:
+                        if self.constants.computer.real_model in ["MacBook4,1", "MacBook5,2", "MacBook6,1", "MacBook7,1"]:
                             chassis_type = "plastic"
                         dlg = wx.MessageDialog(self.frame_modal, f"This model, {self.constants.computer.real_model}, does not natively support macOS {os_data.os_conversion.kernel_to_os(self.constants.detected_os)}, {os_data.os_conversion.convert_kernel_to_marketing_name(self.constants.detected_os)}. The last native OS was macOS {os_data.os_conversion.kernel_to_os(smbios_data.smbios_dictionary[self.constants.computer.real_model]['Max OS Supported'])}, {os_data.os_conversion.convert_kernel_to_marketing_name(smbios_data.smbios_dictionary[self.constants.computer.real_model]['Max OS Supported'])}\n\nToggling this option will break booting on this OS. Are you absolutely certain this is desired?\n\nYou may end up with a nice {chassis_type} brick 🧱", "Are you certain?", wx.YES_NO | wx.ICON_WARNING | wx.NO_DEFAULT)
                         if dlg.ShowModal() == wx.ID_NO:
@@ -1129,32 +1041,6 @@ Hardware Information:
         global_settings.GlobalEnviromentSettings().write_property(variable, tmp_value)
         if global_setting is not None:
             self._update_setting(global_setting, value)
-
-
-    def _update_system_defaults(self, variable, value, global_setting = None):
-        value_type = type(value)
-        if value_type is str:
-            value_type = "-string"
-        elif value_type is int:
-            value_type = "-int"
-        elif value_type is bool:
-            value_type = "-bool"
-
-        logging.info(f"Updating System Defaults: {variable} = {value} ({value_type})")
-        subprocess.run(["/usr/bin/defaults", "write", "-globalDomain", variable, value_type, str(value)])
-
-
-    def _update_system_defaults_root(self, variable, value, global_setting = None):
-        value_type = type(value)
-        if value_type is str:
-            value_type = "-string"
-        elif value_type is int:
-            value_type = "-int"
-        elif value_type is bool:
-            value_type = "-bool"
-
-        logging.info(f"Updating System Defaults (root): {variable} = {value} ({value_type})")
-        subprocess_wrapper.run_as_root(["/usr/bin/defaults", "write", "/Library/Preferences/.GlobalPreferences.plist", variable, value_type, str(value)])
 
 
     def _find_parent_for_key(self, key: str) -> str:
@@ -1318,16 +1204,6 @@ Hardware Information:
             self.constants.metal_build = False
             global_settings.GlobalEnviromentSettings().write_property("GUI:imac_vendor", "None")
             global_settings.GlobalEnviromentSettings().write_property("GUI:metal_build", False)
-
-
-    def _get_system_settings(self, variable) -> bool:
-        result = subprocess.run(["/usr/bin/defaults", "read", "-globalDomain", variable], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if result.returncode == 0:
-            try:
-                return bool(int(result.stdout.decode().strip()))
-            except:
-                return False
-        return False
 
 
     def on_return(self, event):

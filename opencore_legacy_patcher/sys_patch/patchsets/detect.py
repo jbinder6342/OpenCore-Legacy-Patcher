@@ -15,6 +15,7 @@ from functools import cache
 from .hardware.base import BaseHardware, HardwareVariantGraphicsSubclass
 
 from .hardware.graphics import (
+    intel_gma_x3100,
     intel_iron_lake,
     intel_sandy_bridge,
     intel_ivy_bridge,
@@ -31,6 +32,7 @@ from .hardware.graphics import (
     amd_legacy_gcn,
     amd_polaris,
     amd_vega,
+    amd_navi,
 )
 from .hardware.networking import (
     legacy_wireless,
@@ -39,8 +41,8 @@ from .hardware.networking import (
 from .hardware.misc import (
     display_backlight,
     gmux,
-    keyboard_backlight,
     legacy_audio,
+    modern_audio,
     pcie_webcam,
     t1_security,
     usb11,
@@ -88,7 +90,7 @@ class HardwarePatchsetValidation(StrEnum):
     NVDA_DRV_MISSING              = "Validation: nvda_drv(_vrl) variable missing"
     PATCHING_NOT_POSSIBLE         = "Validation: Patching not possible"
     UNPATCHING_NOT_POSSIBLE       = "Validation: Unpatching not possible"
-    REPATCHING_NOT_SUPPORTED      = "Validation: Root volume dirty, unpatch to continue"
+    REPATCHING_NOT_SUPPORTED      = "Validation: Revert first to update or reinstall OCLP patches"
 
 
 class HardwarePatchsetDetection:
@@ -107,6 +109,7 @@ class HardwarePatchsetDetection:
         self._validation = validation
 
         self._hardware_variants = [
+            intel_gma_x3100.IntelGMAX3100,
             intel_iron_lake.IntelIronLake,
             intel_sandy_bridge.IntelSandyBridge,
             intel_ivy_bridge.IntelIvyBridge,
@@ -123,14 +126,16 @@ class HardwarePatchsetDetection:
             amd_legacy_gcn.AMDLegacyGCN,
             amd_polaris.AMDPolaris,
             amd_vega.AMDVega,
+            amd_navi.AMDNavi,
 
             legacy_wireless.LegacyWireless,
             modern_wireless.ModernWireless,
 
+            legacy_audio.LegacyAudio,
+            modern_audio.ModernAudio,
+
             display_backlight.DisplayBacklight,
             gmux.GraphicsMultiplexer,
-            keyboard_backlight.KeyboardBacklight,
-            legacy_audio.LegacyAudio,
             pcie_webcam.PCIeFaceTimeCamera,
             t1_security.T1SecurityChip,
             usb11.USB11Controller,
@@ -150,7 +155,7 @@ class HardwarePatchsetDetection:
         Determine if host OS is unsupported
         """
         _min_os = os_data.big_sur.value
-        _max_os = os_data.sequoia.value
+        _max_os = os_data.tahoe.value
         if self._dortania_internal_check() is True:
             return False
         if self._xnu_major < _min_os or self._xnu_major > _max_os:
@@ -184,38 +189,22 @@ class HardwarePatchsetDetection:
         return "FileVault is Off" not in subprocess.run(["/usr/bin/fdesetup", "status"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
 
     
-    def _validation_check_repatching_is_possible(self) -> bool:
+    def _validation_check_repatching_not_possible(self, present_hardware: list[BaseHardware]) -> bool:
         """
         Determine if repatching is not allowed
         """
-        oclp_patch_path = "/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist"
-        if not Path(oclp_patch_path).exists():
-            return self._is_root_volume_dirty()
+        oclp_patch_path = Path("/System/Library/CoreServices/OpenCore-Legacy-Patcher.plist")
+        try:
+            with oclp_patch_path.open("rb") as patch_file:
+                oclp_plist = plistlib.load(patch_file)
+            installed_version = packaging.version.parse(oclp_plist["OpenCore Legacy Patcher"])
+        except Exception:
+            return False
 
-        oclp_plist = plistlib.load(open(oclp_patch_path, "rb"))
-
-        if self._constants.computer.oclp_sys_url != self._constants.commit_info[2]:
-            logging.error("Installed patches are from different commit, unpatching is required")
-            return True
-
-        wireless_keys = {"Legacy Wireless", "Modern Wireless Common"}
-
-        # Keep in sync with generate_patchset_plist
-        metadata_keys = {
-            "OpenCore Legacy Patcher",
-            "PatcherSupportPkg",
-            "Time Patched",
-            "Commit URL",
-            "Kernel Debug Kit Used",
-            "Metal Library Used",
-            "OS Version",
-            "Custom Signature",
-        }
-
-        existing_patches = set(oclp_plist) - wireless_keys - metadata_keys
-        if existing_patches:
-            logging.error(f"Patch(es) already installed: {', '.join(existing_patches)}, unpatching is required")
-            return True
+        for hardware in present_hardware:
+            if hardware.requires_unpatch(oclp_plist):
+                logging.error(f"{hardware.name()} patches installed by OCLP {installed_version} require unpatching before repatching")
+                return True
 
         return False
 
@@ -344,28 +333,6 @@ class HardwarePatchsetDetection:
         """
         return metallib_handler.MetalLibraryObject(self._constants, self._os_build, self._os_version).metallib_already_installed
 
-    
-    def _is_root_volume_dirty(self) -> bool:
-        """
-        Determine if system volume is not sealed
-        """
-        # macOS 11.0 introduced sealed system volumes
-        if self._xnu_major < os_data.big_sur.value:
-            return False
-        
-        try:
-            content = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", "/"], capture_output=True).stdout)
-        except plistlib.InvalidFileException:
-            raise RuntimeError("Failed to parse diskutil output.")
-
-        seal = content["Sealed"]
-
-        if "Broken" in seal:
-            logging.error(f"System volume is tainted, unpatching is required")
-            return True
-
-        return False
-
 
     def _can_patch(self, requirements: dict, ignore_keys: list[str] = []) -> bool:
         """
@@ -401,7 +368,6 @@ class HardwarePatchsetDetection:
         - Non-Metal GPUs are stripped out if any Metal GPUs are present
         - Metal 3802 GPUs are stripped out if Metal 31001 GPUs are present on macOS Sequoia or newer
           - Exception is made for "Graphics: AMD Legacy GCN" on Sequoia or newer
-          - Special handling is done in amd_legacy_gcn.py
         """
         non_metal_gpu_present   = False
         metal_gpu_present       = False
@@ -429,15 +395,6 @@ class HardwarePatchsetDetection:
                 if hardware.hardware_variant_graphics_subclass() == HardwareVariantGraphicsSubclass.NON_METAL_GRAPHICS:
                     logging.info(f"  Stripping out {hardware.name()}")
                     present_hardware.remove(hardware)
-
-        if metal_3802_gpu_present and metal_31001_gpu_present and self._xnu_major >= os_data.sequoia.value:
-            if metal_31001_name != "Graphics: AMD Legacy GCN":
-                logging.error("Cannot mix Metal 3802 and Metal 31001 GPUs on macOS Sequoia or newer")
-                logging.error("Stripping out Metal 3802 GPUs")
-                for hardware in list(present_hardware):
-                    if hardware.hardware_variant_graphics_subclass() == HardwareVariantGraphicsSubclass.METAL_3802_GRAPHICS:
-                        logging.error(f"  Stripping out {hardware.name()}")
-                        present_hardware.remove(hardware)
 
         return present_hardware
 
@@ -559,7 +516,7 @@ class HardwarePatchsetDetection:
             HardwarePatchsetValidation.SIP_ENABLED:                 self._validation_check_system_integrity_protection_enabled(required_sip_configs),
             HardwarePatchsetValidation.SECURE_BOOT_MODEL_ENABLED:   self._validation_check_secure_boot_model_enabled(),
             HardwarePatchsetValidation.AMFI_ENABLED:                self._validation_check_amfi_enabled(highest_amfi_level),
-            HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED:    self._validation_check_repatching_is_possible(),
+            HardwarePatchsetValidation.REPATCHING_NOT_SUPPORTED:    self._validation_check_repatching_not_possible(present_hardware),
             HardwarePatchsetValidation.WHATEVERGREEN_MISSING:       self._validation_check_whatevergreen_missing() if has_nvidia_web_drivers is True else False,
             HardwarePatchsetValidation.FORCE_OPENGL_MISSING:        self._validation_check_force_opengl_missing()  if has_nvidia_web_drivers is True else False,
             HardwarePatchsetValidation.FORCE_COMPAT_MISSING:        self._validation_check_force_compat_missing()  if has_nvidia_web_drivers is True else False,

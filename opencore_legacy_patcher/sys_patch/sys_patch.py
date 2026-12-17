@@ -91,8 +91,6 @@ class PatchSysVolume:
         self.kdk_path = None
         self.metallib_path = None
 
-        # GUI will detect hardware patches before starting PatchSysVolume()
-        # However the TUI will not, so allow for data to be passed in manually avoiding multiple calls
         if hardware_details is None:
             hardware_details = HardwarePatchsetDetection(self.constants).device_properties
         self.hardware_details = hardware_details
@@ -191,6 +189,7 @@ class PatchSysVolume:
 
         self._clean_skylight_plugins()
         self._delete_nonmetal_enforcement()
+        self._delete_nonmetal_defaults()
 
         kernelcache.KernelCacheSupport(
             mount_location_data=self.mount_location_data,
@@ -298,10 +297,6 @@ class PatchSysVolume:
         if (Path(self.mount_application_support) / Path("SkyLightPlugins/")).exists():
             logging.info("- Found SkylightPlugins folder, removing old plugins")
             subprocess_wrapper.run_as_root_and_verify(["/bin/rm", "-Rf", f"{self.mount_application_support}/SkyLightPlugins"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            subprocess_wrapper.run_as_root_and_verify(["/bin/mkdir", f"{self.mount_application_support}/SkyLightPlugins"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        else:
-            logging.info("- Creating SkylightPlugins folder")
-            subprocess_wrapper.run_as_root_and_verify(["/bin/mkdir", "-p", f"{self.mount_application_support}/SkyLightPlugins/"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
     def _delete_nonmetal_enforcement(self) -> None:
@@ -315,6 +310,41 @@ class PatchSysVolume:
             if result in ["0", "false", "1", "true"]:
                 logging.info(f"- Removing non-Metal Enforcement Preference: {arg}")
                 subprocess_wrapper.run_as_root(["/usr/bin/defaults", "delete", "/Library/Preferences/com.apple.CoreDisplay", arg])
+
+
+    def _delete_nonmetal_defaults(self) -> None:
+        skylight_defaults = [
+            "Moraea_DarkMenuBar",
+            "Moraea_BlurBeta",
+            "Moraea.EnableSpinHack",
+            "Amy.MenuBar2Beta",
+            "Moraea_RimBetaDisabled",
+            "Moraea_ColorWidgetDisabled",
+            "Moraea_BacklightHack",
+        ]
+        system_domain = "/Library/Preferences/.GlobalPreferences.plist"
+        domains = {
+            system_domain: skylight_defaults + [
+                "ShowDate",
+                "InternalDebugUseGPUProcessForCanvasRenderingEnabled",
+                "WebKitExperimentalUseGPUProcessForCanvasRenderingEnabled",
+                "WebKitPreferences.acceleratedDrawingEnabled",
+                "NSEnableAppKitMenus",
+                "NSZoomButtonShowMenu",
+            ],
+            "-globalDomain": skylight_defaults,
+        }
+        for domain, keys in domains.items():
+            for key in keys:
+                result = subprocess.run(["/usr/bin/defaults", "read", domain, key], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                if result.returncode != 0:
+                    continue
+                logging.info(f"- Removing non-Metal Preference: {key}")
+                command = ["/usr/bin/defaults", "delete", domain, key]
+                if domain == system_domain:
+                    subprocess_wrapper.run_as_root(command)
+                else:
+                    subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
     def _write_patchset(self, patchset: dict) -> None:
@@ -436,8 +466,6 @@ class PatchSysVolume:
 
         if any(x in required_patches for x in ["AMD Legacy GCN", "AMD Legacy Polaris", "AMD Legacy Vega"]):
             sys_patch_helpers.SysPatchHelpers(self.constants).disable_window_server_caching()
-        if "Metal 3802 Common Extended" in required_patches:
-            sys_patch_helpers.SysPatchHelpers(self.constants).patch_gpu_compiler_libraries(mount_point=self.mount_location)
 
         self._write_patchset(required_patches)
 
@@ -523,6 +551,7 @@ class PatchSysVolume:
 
         # Make sure non-Metal Enforcement preferences are not present
         self._delete_nonmetal_enforcement()
+        self._delete_nonmetal_defaults()
 
         # Make sure we clean old kexts in /L*/E* that are not in the patchset
         kernelcache.KernelCacheSupport(
